@@ -1,0 +1,174 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>荆轲刺秦王 · 三模型对比展示</title>
+<style>
+:root {
+  --bg: #0d0a08;
+  --card-bg: #1a120e;
+  --gold: #c9a227;
+  --gold-light: #e6c765;
+  --ink: #e8e2d6;
+  --muted: #8a7b65;
+  --accent: #8e2c2c;
+  --border: #3a2a1e;
+}
+* { margin: 0; padding: 0; box-sizing: border-box; }
+body {
+  background: var(--bg);
+  color: var(--ink);
+  font-family: "KaiTi", "STKaiti", "楷体", "SimSun", serif;
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 40px 16px;
+  background-image:
+    radial-gradient(ellipse at 30% 20%, rgba(142,44,44,0.10), transparent 50%),
+    radial-gradient(ellipse at 70% 80%, rgba(201,162,39,0.08), transparent 50%);
+}
+.header {
+  text-align: center;
+  margin-bottom: 36px;
+}
+.title {
+  font-size: clamp(2rem, 5vw, 3.2rem);
+  color: var(--gold);
+  letter-spacing: 0.3em;
+  text-shadow: 0 0 30px rgba(201,162,39,0.3), 0 2px 4px rgba(0,0,0,0.8);
+  font-weight: bold;
+  margin-bottom: 8px;
+}
+.subtitle {
+  font-size: 0.95rem;
+  color: var(--muted);
+  letter-spacing: 0.2em;
+}
+.divider {
+  width: 60px;
+  height: 2px;
+  background: linear-gradient(90deg, transparent, var(--gold), transparent);
+  margin: 20px auto;
+}
+.cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  gap: 24px;
+  width: 100%;
+  max-width: 960px;
+}
+.card {
+  background: var(--card-bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 28px 24px;
+  text-decoration: none;
+  color: var(--ink);
+  transition: all 0.35s ease;
+  position: relative;
+  overflow: hidden;
+}
+.card::before {
+  content: '';
+  position: absolute;
+  top: 0; left: 0; right: 0;
+  height: 3px;
+  background: linear-gradient(90deg, var(--accent), var(--gold));
+  opacity: 0.7;
+}
+.card:hover {
+  border-color: var(--gold);
+  transform: translateY(-4px);
+  box-shadow: 0 12px 40px rgba(0,0,0,0.5), 0 0 20px rgba(201,162,39,0.15);
+}
+.card:hover::before { opacity: 1; }
+.model-badge {
+  display: inline-block;
+  font-size: 0.75rem;
+  color: var(--gold);
+  border: 1px solid var(--gold);
+  border-radius: 4px;
+  padding: 3px 10px;
+  letter-spacing: 0.15em;
+  margin-bottom: 14px;
+}
+.card-title {
+  font-size: 1.3rem;
+  color: var(--ink);
+  margin-bottom: 8px;
+  letter-spacing: 0.1em;
+}
+.card-desc {
+  font-size: 0.85rem;
+  color: var(--muted);
+  line-height: 1.7;
+  margin-bottom: 16px;
+}
+.card-link {
+  font-size: 0.8rem;
+  color: var(--gold-light);
+  letter-spacing: 0.1em;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.card-link::after {
+  content: '→';
+  transition: transform 0.3s ease;
+}
+.card:hover .card-link::after {
+  transform: translateX(4px);
+}
+.footer {
+  margin-top: 40px;
+  text-align: center;
+  color: var(--muted);
+  font-size: 0.78rem;
+  letter-spacing: 0.15em;
+  line-height: 1.8;
+}
+.footer a {
+  color: var(--gold);
+  text-decoration: none;
+}
+.footer a:hover { text-decoration: underline; }
+</style>
+</head>
+<body>
+  <div class="header">
+    <div class="title">荆轲刺秦王</div>
+    <div class="subtitle">图穷匕见 · 秦王绕柱走 · 三模型对比展示</div>
+    <div class="divider"></div>
+  </div>
+
+  <div class="cards">
+    <a class="card" href="glm5.2/">
+      <span class="model-badge">GLM 5.2</span>
+      <div class="card-title">智谱 GLM 5.2</div>
+      <div class="card-desc">CSS + SVG 动画演绎，极简舞台风格，金红配色宫殿场景，角色绕柱追逐动画。</div>
+      <div class="card-link">查看页面</div>
+    </a>
+
+    <a class="card" href="gpt5.6-sol/">
+      <span class="model-badge">GPT 5.6 Sol</span>
+      <div class="card-title">GPT 5.6 Sol</div>
+      <div class="card-desc">精细 SVG 场景，丰富殿堂细节，火焰、旗帜、群臣等元素，支持多档播放速度与暂停。</div>
+      <div class="card-link">查看页面</div>
+    </a>
+
+    <a class="card" href="opus5/">
+      <span class="model-badge">Opus 5</span>
+      <div class="card-title">Claude Opus 5</div>
+      <div class="card-desc">纯 Canvas 2D 程序化动画，无外部资源依赖，完整叙事剧本，含侍医、群臣、飞行道具等。</div>
+      <div class="card-link">查看页面</div>
+    </a>
+  </div>
+
+  <div class="footer">
+    典出《史记·刺客列传》<br>
+    <a href="https://github.com/XinhanWang/jingke-ciqin">GitHub 仓库</a>
+  </div>
+</body>
+</html>

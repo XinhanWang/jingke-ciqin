@@ -1,0 +1,1017 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>荆轲刺秦王 · 秦王绕柱走</title>
+<style>
+  :root{ --gold:#c9a227; --ink:#0b0a0c; }
+  *{box-sizing:border-box}
+  html,body{height:100%}
+  body{
+    margin:0; background:#0b0a0c;
+    background-image:radial-gradient(ellipse at 50% 30%, #1a1418 0%, #0b0a0c 70%);
+    color:#e8e2d6;
+    font-family:"STKaiti","KaiTi","Kaiti SC","Songti SC","SimSun",serif;
+    display:flex; flex-direction:column; align-items:center; justify-content:center;
+    min-height:100%; padding:18px;
+  }
+  h1{
+    font-size:20px; letter-spacing:.5em; margin:0 0 12px; font-weight:normal;
+    color:var(--gold); text-indent:.5em;
+    text-shadow:0 0 18px rgba(201,162,39,.35);
+  }
+  .stage{
+    position:relative; width:min(960px,100%);
+    border:1px solid #35291d; border-radius:3px; overflow:hidden;
+    box-shadow:0 0 0 1px #0d0b09, 0 24px 70px rgba(0,0,0,.85), inset 0 0 60px rgba(0,0,0,.6);
+    background:#000;
+  }
+  canvas{display:block; width:100%; height:auto;}
+  .bar{
+    display:flex; gap:10px; align-items:center; justify-content:center;
+    margin-top:14px; flex-wrap:wrap;
+  }
+  button{
+    font-family:inherit; font-size:14px; letter-spacing:.15em;
+    color:#e0d6bf; background:linear-gradient(#241c17,#171210);
+    border:1px solid #4a382a; border-radius:2px; padding:7px 18px; cursor:pointer;
+    transition:.18s;
+  }
+  button:hover{ color:#f6e6b8; border-color:var(--gold); box-shadow:0 0 14px rgba(201,162,39,.25); }
+  button.on{ color:#1a1208; background:linear-gradient(#d8b64a,#b1892a); border-color:#e6c765; }
+  .seek{ width:min(960px,100%); margin-top:10px; accent-color:#c9a227; }
+  .cap{ margin-top:10px; font-size:12px; color:#6a5b47; letter-spacing:.25em; }
+</style>
+</head>
+<body>
+
+<h1>荆 轲 刺 秦 王</h1>
+
+<div class="stage">
+  <canvas id="c" width="960" height="620"></canvas>
+</div>
+
+<div class="bar">
+  <button id="btnPlay">暂 停</button>
+  <button id="btnReplay">重 播</button>
+  <button class="spd" data-s="0.5">0.5×</button>
+  <button class="spd on" data-s="1">1×</button>
+  <button class="spd" data-s="1.5">1.5×</button>
+</div>
+<input class="seek" id="seek" type="range" min="0" max="1000" value="0">
+<div class="cap">典出《史记·刺客列传》</div>
+
+<script>
+"use strict";
+/* ============================================================
+   荆轲刺秦王 · 秦王绕柱走
+   纯 Canvas 2D 程序化动画，无外部资源
+   ============================================================ */
+const cv  = document.getElementById('c');
+const ctx = cv.getContext('2d');
+const W = 960, H = 620;
+
+/* ---------- 工具 ---------- */
+const TAU = Math.PI * 2;
+const clamp = (v,a,b)=> v<a?a:(v>b?b:v);
+const lerp  = (a,b,u)=> a + (b-a)*u;
+const seg   = (t,a,b)=> clamp((t-a)/(b-a),0,1);
+const ease  = u=>{u=clamp(u,0,1); return u*u*(3-2*u);};
+const easeOut = u=>{u=clamp(u,0,1); return 1-Math.pow(1-u,3);};
+const easeIn  = u=>{u=clamp(u,0,1); return u*u*u;};
+const rnd = i=>{ const x=Math.sin(i*127.1+311.7)*43758.5453; return x-Math.floor(x); };
+
+/* ---------- 舞台几何：柱与绕柱椭圆轨道 ---------- */
+const CX = 480, CY = 420, RX = 190, RY = 58;   // 铜柱基座中心与奔跑轨道
+const PILLAR_TOP = 66, PILLAR_HW = 25;
+
+const orbit = th => ({ x: CX + RX*Math.cos(th), y: CY + RY*Math.sin(th) });
+const depthScale = th => 0.79 + 0.24*(Math.sin(th)+1)/2;
+// θ 递减 → 顺时针跑（前→右→后→左→前）；朝向取 sin 号
+const orbitFace = th => (Math.sin(th) >= 0 ? 1 : -1);
+
+/* ---------- 时间轴（秒） ---------- */
+const T = {
+  OPEN:0, REVEAL:3.6, GRAB:6.0, TEAR:7.0, FUMBLE:8.2,
+  CHASE:9.6, BAG:17.2, DECEL_END:18.9, SWORD:18.9, DRAW:19.9,
+  SLASH:20.9, THROW:22.5, HIT:23.25, SIT:24.6, CARD:27.6, END:31.0
+};
+const TOTAL = T.END;
+const OMEGA = 2.0;                       // 绕柱角速度 rad/s
+
+const K_END = Math.PI/2 - 0.55;          // 秦王收势位（柱右前）
+const LAG   = 1.15;                      // 荆轲落后角
+
+function alignBelow(cur, target){        // 取 ≤cur 且与 target 同余的最大值
+  return target + Math.floor((cur-target)/TAU)*TAU;
+}
+// 收势缓动：起始角速度与匀速奔跑衔接，末端归零，避免刹车瞬间的跳帧
+function decel(a, b, dur, u){
+  const d = b - a;
+  const v0 = d ? clamp(-OMEGA*dur/d, 0, 2.6) : 0;
+  u = clamp(u,0,1);
+  return a + d*(v0*u + (3-2*v0)*u*u + (v0-2)*u*u*u);
+}
+
+/* ---------- 旁白 ---------- */
+const SCRIPT = [
+ {t:0.0,  h:'咸阳宫',     s:'秦王政二十年，燕使荆轲奉督亢地图，献于咸阳宫。'},
+ {t:3.6,  h:'图穷匕见',   s:'轲既取图奉之，秦王发图，图穷而匕首见。'},
+ {t:6.0,  h:'把袖揕之',   s:'因左手把秦王之袖，而右手持匕首揕之。'},
+ {t:7.0,  h:'袖　绝',     s:'未至身，秦王惊，自引而起，袖绝。'},
+ {t:8.2,  h:'剑不可拔',   s:'拔剑，剑长，操其室。时惶急，剑坚，故不可立拔。'},
+ {t:9.9,  h:'环柱而走',   s:'荆轲逐秦王，秦王还柱而走。'},
+ {t:13.0, h:'群臣皆愕',   s:'群臣皆愕，卒起不意，尽失其度。'},
+ {t:15.4, h:'不得上殿',   s:'诸郎中执兵，皆陈殿下，非有诏召不得上。'},
+ {t:17.2, h:'药囊提轲',   s:'侍医夏无且以其所奉药囊提荆轲。'},
+ {t:18.9, h:'王 负 剑！', s:'左右乃曰：「王负剑！」王负剑，遂拔以击荆轲。'},
+ {t:20.9, h:'断其左股',   s:'秦王复击轲，断其左股。'},
+ {t:22.5, h:'擿而不中',   s:'荆轲废，乃引其匕首以擿秦王，不中，中铜柱。'},
+ {t:24.6, h:'倚柱而笑',   s:'轲自知事不就，倚柱而笑，箕踞以骂。'},
+];
+
+/* ---------- 配色 ---------- */
+const PAL_KING = { robe:'#171320', robe2:'#241d2f', trim:'#c9a227', sash:'#8e2c2c',
+                   skin:'#e3bb96', leg:'#1c1724', boot:'#0f0c14', hair:'#171214' };
+const PAL_JING = { robe:'#cfc8b6', robe2:'#e6e0d0', trim:'#2f4256', sash:'#3a4f63',
+                   skin:'#e3bb96', leg:'#b9b2a1', boot:'#4a4238', hair:'#191418' };
+const PAL_DOC  = { robe:'#5b6b53', robe2:'#6d7e63', trim:'#c9b98a', sash:'#3c4a37',
+                   skin:'#e3bb96', leg:'#4c5946', boot:'#2b3227', hair:'#1a1618' };
+
+/* ---------- 事件粒子 ---------- */
+let sparks = [];
+let fired  = {};
+function burst(x,y,n,col,spd,life){
+  for(let i=0;i<n;i++){
+    const a=Math.random()*TAU, v=spd*(0.35+Math.random());
+    sparks.push({x,y,vx:Math.cos(a)*v,vy:Math.sin(a)*v-spd*0.35,
+                 l:life*(0.6+Math.random()*0.6),a0:0,col});
+  }
+}
+function once(key,t,at,fn){ if(t>=at && !fired[key]){ fired[key]=true; fn(); } }
+
+/* ---------- 震屏 ---------- */
+function shakeAt(t, at, amp, dur){
+  const u=(t-at)/dur; if(u<0||u>1) return 0;
+  return amp*(1-u)*Math.sin(u*38);
+}
+
+/* ============================================================
+   状态解算
+   ============================================================ */
+function solve(t){
+  const S = {t};
+
+  /* --- 秦王角度 --- */
+  let thK;
+  if(t < T.FUMBLE)      thK = 1.00;
+  else if(t < T.CHASE)  thK = 1.00 - 0.55*ease(seg(t,T.FUMBLE,T.CHASE));
+  else if(t < T.BAG)    thK = 0.45 - OMEGA*(t-T.CHASE);
+  else {
+    const at = 0.45 - OMEGA*(T.BAG-T.CHASE);
+    const end = alignBelow(at, K_END);
+    thK = decel(at, end, T.DECEL_END-T.BAG, seg(t,T.BAG,T.DECEL_END));
+  }
+  const thK_end = alignBelow(0.45 - OMEGA*(T.BAG-T.CHASE), K_END);
+  if(t >= T.DECEL_END) thK = thK_end;
+
+  /* --- 荆轲角度 --- */
+  let thJ;
+  if(t < T.GRAB)        thJ = 2.10;
+  else if(t < T.TEAR)   thJ = 2.10 - 0.62*ease(seg(t,T.GRAB,T.TEAR));
+  else if(t < T.FUMBLE) thJ = 1.48 + 0.30*ease(seg(t,T.TEAR,T.FUMBLE));
+  else if(t < T.CHASE)  thJ = lerp(1.78, thK+LAG, ease(seg(t,T.FUMBLE,T.CHASE)));
+  else if(t < T.BAG)    thJ = thK + LAG + 0.10*ease(seg(t,T.CHASE,T.CHASE+0.7))*Math.sin((t-T.CHASE)*3.1);
+  else {
+    const atK = 0.45 - OMEGA*(T.BAG-T.CHASE);
+    thJ = decel(atK+LAG, thK_end+1.00, T.DECEL_END-T.BAG, seg(t,T.BAG,T.DECEL_END));
+    thJ += 0.13*Math.sin(seg(t,T.BAG,T.BAG+0.9)*Math.PI)*Math.sin(t*11); // 中囊踉跄
+  }
+
+  /* --- 位置 --- */
+  const pk = orbit(thK), pj = orbit(thJ);
+  S.king = { th:thK, x:pk.x, y:pk.y, s:depthScale(thK)*1.0, face:orbitFace(thK) };
+  S.jing = { th:thJ, x:pj.x, y:pj.y, s:depthScale(thJ)*1.0, face:orbitFace(thJ) };
+
+  /* 开场对峙：面对面 */
+  if(t < T.CHASE){ S.king.face = -1; S.jing.face = 1; }
+  /* 收势对峙 */
+  if(t >= T.DECEL_END){ S.king.face = -1; S.jing.face = 1; }
+
+  /* 倚柱：荆轲挪到柱前 */
+  if(t >= T.SLASH+0.5){
+    const u = ease(seg(t, T.SLASH+0.5, T.SIT));
+    S.jing.x = lerp(S.jing.x, 468, u);
+    S.jing.y = lerp(S.jing.y, 484, u);
+    S.jing.s = lerp(S.jing.s, 1.02, u);
+  }
+
+  /* --- 奔跑量 --- */
+  S.king.run = (t>=T.FUMBLE ? ease(seg(t,T.FUMBLE,T.CHASE+0.4)) : 0) * (1-ease(seg(t,T.BAG+0.4,T.DECEL_END)));
+  S.jing.run = (t>=T.GRAB ? 1:0) * (t<T.BAG+0.6 ? 1 : 1-ease(seg(t,T.BAG+0.6,T.DECEL_END)));
+  if(t<T.CHASE) { S.king.run*=0.85; S.jing.run*=0.5; }
+  S.king.cycle = t*13; S.jing.cycle = t*13 + 1.6;
+
+  /* --- 阶段标志 --- */
+  S.mapU   = seg(t, T.REVEAL, T.REVEAL+1.6);        // 展图
+  S.blade  = t >= T.REVEAL+1.35;                    // 匕首出
+  S.grabU  = seg(t, T.GRAB, T.TEAR);                // 把袖
+  S.tornU  = seg(t, T.TEAR, T.TEAR+1.2);            // 袖绝
+  S.fumble = t>=T.FUMBLE && t<T.DRAW;               // 拔剑不出
+  S.bagU   = seg(t, T.BAG, T.BAG+0.55);             // 药囊飞行
+  S.negU   = seg(t, T.SWORD, T.DRAW);               // 负剑
+  S.drawU  = seg(t, T.DRAW, T.DRAW+0.5);            // 拔出
+  S.slashU = seg(t, T.SLASH, T.SLASH+0.45);         // 击股
+  S.wounded= t >= T.SLASH+0.30;
+  S.seated = t >= T.SLASH+0.95;
+  S.throwU = seg(t, T.THROW, T.HIT);                // 掷匕
+  S.stuck  = t >= T.HIT;
+  S.cardU  = seg(t, T.CARD, T.CARD+1.6);
+  return S;
+}
+
+/* ============================================================
+   背景：殿宇
+   ============================================================ */
+function drawHall(t){
+  // 天与壁
+  let g = ctx.createLinearGradient(0,0,0,H);
+  g.addColorStop(0,'#100c12'); g.addColorStop(.42,'#1d1519'); g.addColorStop(.55,'#241a1a'); g.addColorStop(1,'#0a0709');
+  ctx.fillStyle=g; ctx.fillRect(0,0,W,H);
+
+  // 后壁云纹
+  ctx.save(); ctx.globalAlpha=.16; ctx.strokeStyle='#c9a227'; ctx.lineWidth=2;
+  for(let i=0;i<7;i++){
+    const x=70+i*140, y=120+((i%2)*26);
+    ctx.beginPath();
+    ctx.arc(x,y,16,Math.PI*0.15,Math.PI*1.55);
+    ctx.arc(x+22,y+6,10,Math.PI*1.1,Math.PI*0.5);
+    ctx.stroke();
+  }
+  ctx.restore();
+
+  // 帷幕
+  ctx.save();
+  const cg=ctx.createLinearGradient(0,0,0,190);
+  cg.addColorStop(0,'#5c1517'); cg.addColorStop(1,'rgba(52,12,14,0)');
+  ctx.fillStyle=cg;
+  ctx.beginPath(); ctx.moveTo(0,0); ctx.lineTo(W,0); ctx.lineTo(W,110);
+  for(let x=W;x>=0;x-=60) ctx.quadraticCurveTo(x-30,175,x-60,112);
+  ctx.closePath(); ctx.fill();
+  ctx.globalAlpha=.5; ctx.strokeStyle='#c9a227'; ctx.lineWidth=1.5;
+  ctx.beginPath(); ctx.moveTo(0,108);
+  for(let x=0;x<=W;x+=60) ctx.quadraticCurveTo(x+30,172,x+60,110);
+  ctx.stroke(); ctx.restore();
+
+  // 御座（柱后）
+  drawThrone();
+
+  // 陛阶
+  ctx.save();
+  for(let i=0;i<4;i++){
+    const y=452+i*16, inset=60-i*16;
+    ctx.fillStyle = i%2 ? '#221a17':'#281f1a';
+    ctx.fillRect(inset, y, W-inset*2, 16);
+    ctx.fillStyle='rgba(201,162,39,.10)'; ctx.fillRect(inset,y,W-inset*2,2);
+  }
+  ctx.restore();
+
+  // 地面
+  const fg=ctx.createLinearGradient(0,430,0,H);
+  fg.addColorStop(0,'#191113'); fg.addColorStop(1,'#0b0709');
+  ctx.fillStyle=fg; ctx.fillRect(0,430,W,H-430);
+  ctx.save(); ctx.globalAlpha=.10; ctx.strokeStyle='#c9a227'; ctx.lineWidth=1;
+  for(let i=-6;i<=6;i++){ ctx.beginPath(); ctx.moveTo(CX+i*46,432); ctx.lineTo(CX+i*150,H); ctx.stroke(); }
+  for(let i=0;i<7;i++){ const y=440+i*i*5.5; ctx.beginPath(); ctx.moveTo(0,y); ctx.lineTo(W,y); ctx.stroke(); }
+  ctx.restore();
+
+  // 两侧殿柱
+  drawSidePillar(110); drawSidePillar(850);
+
+  // 铜灯
+  drawBrazier(250,452,t); drawBrazier(710,452,t);
+}
+
+function drawThrone(){
+  ctx.save();
+  ctx.fillStyle='#241a17'; ctx.fillRect(CX-120,352,240,26);
+  ctx.fillStyle='#2c201a'; ctx.fillRect(CX-96,300,192,54);
+  ctx.strokeStyle='rgba(201,162,39,.45)'; ctx.lineWidth=2;
+  ctx.strokeRect(CX-96,300,192,54);
+  ctx.fillStyle='#3a2a20'; ctx.fillRect(CX-58,236,116,68);
+  ctx.strokeStyle='rgba(201,162,39,.35)'; ctx.strokeRect(CX-58,236,116,68);
+  ctx.restore();
+}
+
+function drawSidePillar(x){
+  const w=34;
+  const g=ctx.createLinearGradient(x-w/2,0,x+w/2,0);
+  g.addColorStop(0,'#2a1614'); g.addColorStop(.35,'#6d2c22'); g.addColorStop(.7,'#43201a'); g.addColorStop(1,'#1d100e');
+  ctx.fillStyle=g; ctx.fillRect(x-w/2,40,w,400);
+  ctx.fillStyle='#1a100e'; ctx.fillRect(x-w/2-12,28,w+24,16);
+  ctx.fillStyle='#241512'; ctx.fillRect(x-w/2-8,432,w+16,14);
+  ctx.save(); ctx.globalAlpha=.35; ctx.fillStyle='#c9a227';
+  for(let i=0;i<5;i++) ctx.fillRect(x-w/2,80+i*72,w,3);
+  ctx.restore();
+}
+
+function drawBrazier(x,y,t){
+  ctx.save();
+  ctx.fillStyle='#3a2f22'; ctx.beginPath();
+  ctx.moveTo(x-16,y); ctx.lineTo(x+16,y); ctx.lineTo(x+10,y-16); ctx.lineTo(x-10,y-16); ctx.closePath(); ctx.fill();
+  ctx.fillStyle='#241d16'; ctx.fillRect(x-4,y-52,8,36);
+  ctx.fillStyle='#4a3b28'; ctx.beginPath(); ctx.ellipse(x,y-54,17,6,0,0,TAU); ctx.fill();
+  for(let i=0;i<3;i++){
+    const f=Math.sin(t*7+i*2.1)*0.5+0.5, hgt=16+f*13;
+    ctx.globalAlpha=.55+f*.4;
+    const fg=ctx.createRadialGradient(x,y-58-hgt*.4,1,x,y-58-hgt*.4,hgt);
+    fg.addColorStop(0,'#fff0b8'); fg.addColorStop(.45,'#f0a02a'); fg.addColorStop(1,'rgba(180,40,10,0)');
+    ctx.fillStyle=fg;
+    ctx.beginPath();
+    ctx.moveTo(x-8+i*7-7, y-56);
+    ctx.quadraticCurveTo(x-2+i*6-7, y-58-hgt, x+2+i*7-7, y-56);
+    ctx.closePath(); ctx.fill();
+  }
+  ctx.globalAlpha=.14; ctx.fillStyle='#ffb44a';
+  ctx.beginPath(); ctx.ellipse(x,y-40,70,60,0,0,TAU); ctx.fill();
+  ctx.restore();
+}
+
+/* 中央铜柱 */
+function drawPillar(t, stuckDagger){
+  const x=CX, top=PILLAR_TOP, base=CY+8, hw=PILLAR_HW;
+  ctx.save();
+  const g=ctx.createLinearGradient(x-hw,0,x+hw,0);
+  g.addColorStop(0,'#1b241f'); g.addColorStop(.22,'#4c6350'); g.addColorStop(.45,'#7d9078');
+  g.addColorStop(.62,'#55684f'); g.addColorStop(1,'#141b17');
+  ctx.fillStyle=g; ctx.fillRect(x-hw,top,hw*2,base-top);
+  // 铜绿斑
+  ctx.globalAlpha=.30; ctx.fillStyle='#79a88a';
+  for(let i=0;i<26;i++){
+    const px=x-hw+rnd(i)*hw*2, py=top+rnd(i+40)*(base-top), r=2+rnd(i+80)*7;
+    ctx.beginPath(); ctx.ellipse(px,py,r,r*1.7,0,0,TAU); ctx.fill();
+  }
+  ctx.globalAlpha=1;
+  // 箍
+  for(let i=0;i<5;i++){
+    const y=top+30+i*((base-top-46)/4);
+    ctx.fillStyle='#2d3a2e'; ctx.fillRect(x-hw-3,y,hw*2+6,9);
+    ctx.fillStyle='rgba(201,162,39,.5)'; ctx.fillRect(x-hw-3,y,hw*2+6,2);
+  }
+  // 柱头斗拱
+  ctx.fillStyle='#31231c'; ctx.fillRect(x-hw-16,top-20,hw*2+32,22);
+  ctx.fillStyle='#402d22'; ctx.fillRect(x-hw-28,top-34,hw*2+56,16);
+  ctx.strokeStyle='rgba(201,162,39,.4)'; ctx.lineWidth=1.5;
+  ctx.strokeRect(x-hw-28,top-34,hw*2+56,16);
+  // 柱础
+  ctx.fillStyle='#2a2119'; ctx.beginPath();
+  ctx.moveTo(x-hw-16,base+14); ctx.lineTo(x+hw+16,base+14);
+  ctx.lineTo(x+hw+4,base-6); ctx.lineTo(x-hw-4,base-6); ctx.closePath(); ctx.fill();
+  ctx.restore();
+}
+
+/* ============================================================
+   人物
+   ============================================================ */
+function drawShadow(x,y,s,a){
+  ctx.save(); ctx.globalAlpha=(a??1)*.42; ctx.fillStyle='#000';
+  ctx.beginPath(); ctx.ellipse(x,y+3,26*s,7*s,0,0,TAU); ctx.fill(); ctx.restore();
+}
+
+function drawLeg(a,P,cut){
+  const hx=0,hy=-50;
+  const kx=hx+Math.sin(a)*24, ky=hy+Math.cos(a)*24;
+  const bend=0.4*Math.max(0,Math.sin(a));
+  const fx=kx+Math.sin(a-bend)*24, fy=ky+Math.cos(a-bend)*24;
+  ctx.lineCap='round'; ctx.lineJoin='round';
+  ctx.strokeStyle=P.leg; ctx.lineWidth=8;
+  ctx.beginPath(); ctx.moveTo(hx,hy); ctx.lineTo(kx,ky); ctx.lineTo(fx,fy); ctx.stroke();
+  ctx.fillStyle=P.boot;
+  ctx.beginPath(); ctx.ellipse(fx+3,fy-1,8,4.5,0,0,TAU); ctx.fill();
+  if(cut){ ctx.fillStyle='#8e1418';
+    ctx.beginPath(); ctx.ellipse(kx-1,ky+2,5,7,0.4,0,TAU); ctx.fill(); }
+}
+
+function drawArm(px,py,a1,a2,P,far){
+  const ex=px+Math.sin(a1)*21, ey=py+Math.cos(a1)*21;
+  const hx=ex+Math.sin(a2)*19, hy=ey+Math.cos(a2)*19;
+  ctx.save();
+  if(far) ctx.globalAlpha*=0.72;
+  ctx.lineCap='round'; ctx.lineJoin='round';
+  ctx.strokeStyle=far?P.robe:P.robe2; ctx.lineWidth=10;
+  ctx.beginPath(); ctx.moveTo(px,py); ctx.lineTo(ex,ey); ctx.lineTo(hx,hy); ctx.stroke();
+  // 广袖
+  ctx.fillStyle=far?P.robe:P.robe2;
+  ctx.beginPath();
+  ctx.moveTo(px-3,py-2); ctx.lineTo(ex+4,ey+4);
+  ctx.lineTo(ex-2,ey+13); ctx.lineTo(px-8,py+9); ctx.closePath(); ctx.fill();
+  ctx.strokeStyle=P.trim; ctx.lineWidth=1.6; ctx.globalAlpha*=.85;
+  ctx.beginPath(); ctx.moveTo(ex+4,ey+4); ctx.lineTo(ex-2,ey+13); ctx.stroke();
+  ctx.restore();
+  ctx.fillStyle=P.skin;
+  ctx.beginPath(); ctx.arc(hx,hy,4.2,0,TAU); ctx.fill();
+  return {x:hx,y:hy,a:a2};
+}
+
+function drawRobe(P,sway){
+  ctx.beginPath();
+  ctx.moveTo(-16,-88);
+  ctx.quadraticCurveTo(-21,-56,-24-sway,-10);
+  ctx.lineTo(22-sway,-10);
+  ctx.quadraticCurveTo(18,-56,15,-88);
+  ctx.closePath();
+  const g=ctx.createLinearGradient(-20,0,20,0);
+  g.addColorStop(0,P.robe); g.addColorStop(.6,P.robe2); g.addColorStop(1,P.robe);
+  ctx.fillStyle=g; ctx.fill();
+  // 下摆缘
+  ctx.strokeStyle=P.trim; ctx.lineWidth=2.4; ctx.globalAlpha*=.9;
+  ctx.beginPath(); ctx.moveTo(-24-sway,-11); ctx.lineTo(22-sway,-11); ctx.stroke();
+  ctx.globalAlpha/=.9;
+  // 交领
+  ctx.strokeStyle=P.trim; ctx.lineWidth=2.6;
+  ctx.beginPath(); ctx.moveTo(-11,-90); ctx.lineTo(3,-70); ctx.lineTo(15,-88); ctx.stroke();
+  // 腰带
+  ctx.fillStyle=P.sash; ctx.fillRect(-18,-58,35,8);
+  ctx.fillStyle=P.trim; ctx.fillRect(-18,-58,35,1.6);
+  // 组绶
+  ctx.fillStyle=P.sash; ctx.fillRect(2,-50,5,20+ (0));
+}
+
+function drawHead(p,P){
+  const hx=1.5, hy=-101;
+  ctx.strokeStyle=P.skin; ctx.lineWidth=7; ctx.lineCap='round';
+  ctx.beginPath(); ctx.moveTo(1,-88); ctx.lineTo(hx,hy+7); ctx.stroke();
+  ctx.fillStyle=P.skin;
+  ctx.beginPath(); ctx.ellipse(hx,hy,8.6,9.6,0,0,TAU); ctx.fill();
+  // 眼
+  ctx.fillStyle='#20161a';
+  ctx.beginPath(); ctx.ellipse(hx+4.6,hy-1.5,1.5,1.1,0,0,TAU); ctx.fill();
+  if(p.kind==='king'){
+    // 须
+    ctx.fillStyle=P.hair;
+    ctx.beginPath(); ctx.moveTo(hx-2,hy+6); ctx.quadraticCurveTo(hx+5,hy+16,hx+7,hy+4);
+    ctx.quadraticCurveTo(hx+4,hy+8,hx-2,hy+6); ctx.fill();
+    // 冕冠
+    ctx.fillStyle='#161018';
+    ctx.beginPath(); ctx.ellipse(hx,hy-8,9.5,5,0,0,TAU); ctx.fill();
+    ctx.save();
+    ctx.translate(hx,hy-13); ctx.rotate(-0.09);
+    ctx.fillStyle='#100c14'; ctx.fillRect(-17,-4,36,6);
+    ctx.fillStyle='#c9a227'; ctx.fillRect(-17,-4,36,1.6);
+    // 旒
+    ctx.strokeStyle='rgba(230,205,120,.9)'; ctx.lineWidth=1;
+    for(let i=0;i<4;i++){
+      const bx=13-i*3.2, sw=Math.sin(p.swing*1.0+i)*2.2*(p.run||0.2);
+      ctx.beginPath(); ctx.moveTo(bx,2); ctx.lineTo(bx+sw,15); ctx.stroke();
+      ctx.fillStyle='#f0dc9a';
+      for(let j=1;j<=3;j++){ ctx.beginPath(); ctx.arc(bx+sw*j/3, 2+j*4.3, 1.5,0,TAU); ctx.fill(); }
+    }
+    ctx.restore();
+  }else{
+    // 发髻 + 巾
+    ctx.fillStyle=P.hair;
+    ctx.beginPath(); ctx.ellipse(hx-1,hy-6,9.4,6,0,Math.PI,TAU); ctx.fill();
+    ctx.beginPath(); ctx.arc(hx-7,hy-11,5.2,0,TAU); ctx.fill();
+    ctx.strokeStyle=P.trim; ctx.lineWidth=2.4;
+    ctx.beginPath(); ctx.moveTo(hx-9,hy-5); ctx.lineTo(hx+8,hy-6); ctx.stroke();
+    const fl=Math.sin(p.swing*0.9)*4*(0.4+(p.run||0));
+    ctx.beginPath(); ctx.moveTo(hx-9,hy-4); ctx.quadraticCurveTo(hx-18,hy+4+fl,hx-24,hy+14+fl); ctx.stroke();
+  }
+}
+
+function drawPerson(p){
+  const P=p.pal;
+  ctx.save();
+  ctx.globalAlpha=p.alpha??1;
+  ctx.translate(p.x, p.y-(p.bob||0));
+  ctx.scale(p.s*p.face, p.s);
+  p.swing = p.cycle||0;
+
+  if(p.pose==='seated'){ drawSeated(p,P); ctx.restore(); return; }
+
+  const run=p.run||0, cyc=p.cycle||0;
+  const sw = 0.55*run*Math.sin(cyc);
+  drawLeg(-sw,P,false);
+  drawLeg( sw,P,p.woundLeg);
+
+  ctx.save();
+  ctx.translate(0,-50); ctx.rotate(p.lean||0); ctx.translate(0,50);
+  const sway = 6*run*Math.sin(cyc+0.7);
+  const hFar = drawArm(-5,-85, p.aF0, p.aF1, P, true);
+  drawRobe(P,sway);
+  const hNear= drawArm(4,-84, p.aN0, p.aN1, P, false);
+  drawHead(p,P);
+  if(p.onHands) p.onHands(hNear,hFar);
+  ctx.restore();
+  ctx.restore();
+}
+
+/* 箕踞而坐（荆轲末路） */
+function drawSeated(p,P){
+  ctx.save();
+  ctx.translate(0,-4);
+  // 双腿前伸叉开
+  ctx.lineCap='round'; ctx.lineJoin='round'; ctx.strokeStyle=P.leg; ctx.lineWidth=8;
+  ctx.beginPath(); ctx.moveTo(0,-24); ctx.lineTo(26,-16); ctx.lineTo(50,-4); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(0,-24); ctx.lineTo(22,-4); ctx.lineTo(46,-6); ctx.stroke();
+  ctx.fillStyle=P.boot;
+  ctx.beginPath(); ctx.ellipse(52,-3,8,4.5,0,0,TAU); ctx.fill();
+  ctx.beginPath(); ctx.ellipse(48,-5,8,4.5,0,0,TAU); ctx.fill();
+  // 血
+  ctx.fillStyle='#8e1418';
+  ctx.beginPath(); ctx.ellipse(24,-14,7,5,0.3,0,TAU); ctx.fill();
+  ctx.globalAlpha=.55;
+  ctx.beginPath(); ctx.ellipse(30,-2,17,4,0,0,TAU); ctx.fill();
+  ctx.globalAlpha=1;
+
+  ctx.translate(0,-24); ctx.rotate(p.lean||-0.18); ctx.translate(0,24);
+  ctx.save(); ctx.translate(0,26);   // 上身抬到坐姿高度
+  const hFar=drawArm(-5,-85,p.aF0,p.aF1,P,true);
+  ctx.beginPath();
+  ctx.moveTo(-16,-88); ctx.quadraticCurveTo(-22,-56,-26,-22);
+  ctx.lineTo(24,-22); ctx.quadraticCurveTo(18,-56,15,-88); ctx.closePath();
+  const g=ctx.createLinearGradient(-20,0,20,0);
+  g.addColorStop(0,P.robe); g.addColorStop(.6,P.robe2); g.addColorStop(1,P.robe);
+  ctx.fillStyle=g; ctx.fill();
+  ctx.strokeStyle=P.trim; ctx.lineWidth=2.6;
+  ctx.beginPath(); ctx.moveTo(-11,-90); ctx.lineTo(3,-70); ctx.lineTo(15,-88); ctx.stroke();
+  ctx.fillStyle=P.sash; ctx.fillRect(-18,-58,35,8);
+  const hNear=drawArm(4,-84,p.aN0,p.aN1,P,false);
+  drawHead(p,P);
+  if(p.onHands) p.onHands(hNear,hFar);
+  ctx.restore();
+  ctx.restore();
+}
+
+/* ---------- 兵器 ---------- */
+function drawDagger(h,ang,glow){
+  ctx.save(); ctx.translate(h.x,h.y); ctx.rotate(ang);
+  ctx.fillStyle='#2b2118'; ctx.fillRect(-4,-2.4,11,4.8);
+  ctx.fillStyle='#c9a227'; ctx.fillRect(7,-3.6,2.6,7.2);
+  const g=ctx.createLinearGradient(9,0,32,0);
+  g.addColorStop(0,'#eef4f6'); g.addColorStop(.6,'#b9c8cf'); g.addColorStop(1,'#eaf6ff');
+  ctx.fillStyle=g;
+  ctx.beginPath(); ctx.moveTo(9,-3.2); ctx.lineTo(30,-1.1); ctx.lineTo(33,0); ctx.lineTo(30,1.1); ctx.lineTo(9,3.2);
+  ctx.closePath(); ctx.fill();
+  if(glow){ ctx.globalAlpha=.5; ctx.shadowColor='#8fe6c4'; ctx.shadowBlur=12; ctx.fill(); }
+  ctx.restore();
+}
+
+function drawSword(x,y,ang,len,drawn){
+  ctx.save(); ctx.translate(x,y); ctx.rotate(ang);
+  // 柄
+  ctx.fillStyle='#1a1410'; ctx.fillRect(-16,-3,16,6);
+  ctx.fillStyle='#c9a227'; ctx.fillRect(-19,-4.5,4,9);
+  ctx.fillStyle='#8a6a20'; ctx.fillRect(0,-5,4,10);
+  if(drawn){
+    const g=ctx.createLinearGradient(4,0,len,0);
+    g.addColorStop(0,'#dfe9ee'); g.addColorStop(.5,'#9fb2ba'); g.addColorStop(1,'#f2fbff');
+    ctx.fillStyle=g;
+    ctx.beginPath(); ctx.moveTo(4,-3.4); ctx.lineTo(len-10,-2.2); ctx.lineTo(len,0);
+    ctx.lineTo(len-10,2.2); ctx.lineTo(4,3.4); ctx.closePath(); ctx.fill();
+    ctx.globalAlpha=.35; ctx.fillStyle='#fff';
+    ctx.fillRect(4,-1.1,len-12,1.3);
+  }else{
+    const g=ctx.createLinearGradient(0,-6,0,6);
+    g.addColorStop(0,'#3a2b1e'); g.addColorStop(.5,'#5c4429'); g.addColorStop(1,'#2a1e14');
+    ctx.fillStyle=g;
+    ctx.beginPath(); ctx.moveTo(4,-6); ctx.lineTo(len,-4); ctx.lineTo(len+5,0); ctx.lineTo(len,4); ctx.lineTo(4,6);
+    ctx.closePath(); ctx.fill();
+    ctx.fillStyle='rgba(201,162,39,.6)';
+    ctx.fillRect(len*0.35,-5.4,4,11); ctx.fillRect(len*0.7,-4.8,4,10);
+  }
+  ctx.restore();
+}
+
+/* ---------- 群臣 / 侍医 ---------- */
+function drawMinister(x,y,s,t,panic,hue,idx){
+  const P={robe:hue[0],robe2:hue[1],trim:'#c9a227',sash:'#4a2b2b',skin:'#e0b892',
+           leg:hue[0],boot:'#1a1512',hair:'#181316'};
+  const ph=idx*1.7;
+  const a=panic? 0.9+Math.sin(t*7+ph)*0.9 : 0.25;
+  const hop=panic? Math.abs(Math.sin(t*7+ph))*3.5 : 0;
+  drawShadow(x,y,s*0.7,0.6);
+  drawPerson({x,y:y-hop,s,face: x<CX?1:-1,pal:P,kind:'min',
+    run:0, cycle:t*7+ph,
+    aN0:-a, aN1:-a-0.9, aF0:-a*0.8, aF1:-a*0.8-0.9,
+    lean: panic? Math.sin(t*5+ph)*0.08 : 0});
+}
+
+/* ============================================================
+   主渲染
+   ============================================================ */
+function render(t){
+  const S = solve(t);
+
+  /* 震屏 */
+  let sh = shakeAt(t,T.TEAR,5,.5)+shakeAt(t,T.BAG+0.42,6,.5)
+         + shakeAt(t,T.SLASH+0.18,9,.6)+shakeAt(t,T.HIT,11,.7)
+         + shakeAt(t,T.REVEAL+1.35,4,.4);
+  ctx.save();
+  ctx.translate(sh*0.6, sh*0.35);
+
+  drawHall(t);
+
+  /* 地上的图卷（展开后） */
+  if(t>T.GRAB) drawFallenMap(t);
+
+  /* 群臣（殿下） */
+  const panic = t>T.GRAB;
+  const HUE_A=['#2c3a4a','#3b4c60'], HUE_B=['#3f2f4a','#513e60'], HUE_C=['#3a3a2a','#4c4c36'];
+  drawMinister(96,508,0.60,t,panic,HUE_A,0);
+  drawMinister(158,524,0.64,t,panic,HUE_B,1);
+  drawMinister(214,502,0.56,t,panic,HUE_C,2);
+  drawMinister(766,504,0.58,t,panic,HUE_B,3);
+  drawMinister(826,522,0.63,t,panic,HUE_A,4);
+  drawMinister(884,500,0.55,t,panic,HUE_C,5);
+  /* 秦舞阳：色变振恐，伏于阶下 */
+  drawMinister(300,536,0.52,t,t>T.REVEAL,['#4a4438','#5c5546'],6);
+
+  /* 侍医夏无且 */
+  drawDoctor(t,S);
+
+  /* 案与图（开场） */
+  if(t < T.GRAB+0.6) drawTable(t,S);
+
+  /* 主角与柱：按 y 排序解决遮挡 */
+  const items=[
+    {y:CY+9, f:()=>drawPillar(t)},
+    {y:S.king.y, f:()=>drawKing(S)},
+    {y:S.jing.y, f:()=>drawJing(S)},
+  ];
+  items.sort((a,b)=>a.y-b.y).forEach(o=>o.f());
+
+  /* 飞行物 */
+  drawFlyers(t,S);
+
+  /* 粒子 */
+  updateSparks();
+
+  /* 氛围：尘埃与暗角 */
+  drawDust(t);
+  vignette();
+
+  ctx.restore();
+
+  /* 事件触发 */
+  once('tear',t,T.TEAR,()=>burst(orbit(1.0).x, orbit(1.0).y-70, 14,'#2a2436',2.2,.9));
+  once('bag', t,T.BAG+0.5,()=>{const p=orbit(S.jing.th); burst(p.x,p.y-70,18,'#6d7e63',2.6,.8);});
+  once('slash',t,T.SLASH+0.2,()=>{const p=S.jing; burst(p.x,p.y-30,26,'#8e1418',3.2,1.1);});
+  once('hit', t,T.HIT,()=>burst(848,382,34,'#ffd98a',4.5,1.0));
+  once('reveal',t,T.REVEAL+1.35,()=>burst(CX,470,10,'#dff3ff',2.0,.7));
+
+  /* 字幕与终幕 */
+  drawCaption(t);
+  drawEndCard(S);
+  drawFrame();
+}
+
+/* ---------- 秦王 ---------- */
+function drawKing(S){
+  const k=S.king, t=S.t;
+  const run=k.run, cyc=k.cycle;
+  let aN0, aN1, aF0, aF1, lean=0;
+
+  if(t < T.REVEAL){                       // 端立发图
+    aN0=0.85; aN1=1.25; aF0=0.25; aF1=0.45;
+  }else if(t < T.GRAB){                   // 惊视匕首
+    const u=ease(seg(t,T.REVEAL+1.2,T.REVEAL+1.9));
+    aN0=lerp(0.85,1.9,u); aN1=lerp(1.25,2.5,u); aF0=0.3; aF1=0.6; lean=-0.10*u;
+  }else if(t < T.TEAR){                   // 被把袖，自引而起
+    const u=ease(S.grabU);
+    aN0=lerp(1.9,2.5,u); aN1=lerp(2.5,2.9,u); aF0=0.4; aF1=0.8; lean=-0.18-0.22*u;
+  }else if(t < T.FUMBLE){                 // 袖绝，急退
+    const u=ease(S.tornU);
+    aN0=lerp(2.5,1.2,u); aN1=lerp(2.9,1.6,u); aF0=lerp(0.4,-1.6,u); aF1=lerp(0.8,-2.0,u);
+    lean=-0.40+0.30*u;
+  }else if(t < T.SWORD){                  // 拔剑不出 + 绕柱
+    const j=Math.sin(t*16)*0.30;
+    aN0=-1.55+j; aN1=-1.95+j;             // 手按剑室
+    aF0=0.9*Math.sin(cyc)*run+0.2; aF1=aF0-0.7;
+    lean=0.16*run;
+  }else if(t < T.DRAW){                   // 王负剑
+    const u=ease(S.negU);
+    aN0=lerp(-1.55,-2.45,u); aN1=lerp(-1.95,-2.75,u);
+    aF0=lerp(0.2,-0.5,u);   aF1=lerp(-0.5,-1.2,u);
+    lean=lerp(0.05,-0.22,u);
+  }else if(t < T.SLASH){                  // 拔出，架剑
+    const u=ease(S.drawU);
+    aN0=lerp(-2.45,-1.05,u); aN1=lerp(-2.75,-1.15,u);
+    aF0=-0.5; aF1=-1.0; lean=lerp(-0.22,-0.05,u);
+  }else{                                  // 挥击 / 收势
+    const u=ease(S.slashU);
+    aN0=lerp(-1.05,1.35,u); aN1=lerp(-1.15,1.55,u);
+    aF0=-0.5+0.3*u; aF1=-1.0+0.4*u;
+    lean=lerp(-0.05,0.26,u);
+    if(t>T.THROW){                        // 侧身避匕
+      const d=ease(seg(t,T.THROW+0.45,T.HIT));
+      lean=lerp(0.26,-0.34,d);
+    }
+  }
+  const bob = run>0 ? Math.abs(Math.sin(cyc))*3.2*run : 0;
+
+  drawShadow(k.x,k.y,k.s,1);
+  drawPerson({
+    x:k.x, y:k.y, s:k.s, face:k.face, pal:PAL_KING, kind:'king',
+    run, cycle:cyc, bob, lean, aN0,aN1,aF0,aF1,
+    onHands:(hn,hf)=>{
+      // 佩剑：负剑前在腰侧，负剑后转至背
+      const u=ease(S.negU);
+      const sx=lerp(-6,-14,u), sy=lerp(-54,-62,u);
+      const sang=lerp(0.28, -0.62, u);
+      if(t < T.DRAW+0.1){
+        drawSword(sx,sy,sang,62,false);
+      }else{
+        // 剑鞘留在背，长剑在手
+        ctx.save(); ctx.globalAlpha=.9; drawSword(sx,sy,-0.62,62,false); ctx.restore();
+        const blade = 44+ease(S.drawU)*48;
+        drawSword(hn.x,hn.y, hn.a-1.55, blade, true);
+        if(S.slashU>0 && S.slashU<1){     // 剑光
+          ctx.save(); ctx.globalAlpha=(1-S.slashU)*0.85;
+          ctx.strokeStyle='#eaf6ff'; ctx.lineWidth=5; ctx.lineCap='round';
+          ctx.beginPath();
+          ctx.arc(4,-84, 78, -2.6+S.slashU*2.4, -2.2+S.slashU*2.6);
+          ctx.stroke(); ctx.restore();
+        }
+      }
+      // 被撕的衣袖（袖绝）
+      if(S.grabU>0 && S.grabU<1){
+        ctx.save(); ctx.strokeStyle=PAL_KING.robe2; ctx.lineWidth=7; ctx.lineCap='round';
+        ctx.beginPath(); ctx.moveTo(hf.x,hf.y); ctx.lineTo(hf.x-16,hf.y+6); ctx.stroke(); ctx.restore();
+      }
+    }
+  });
+}
+
+/* ---------- 荆轲 ---------- */
+function drawJing(S){
+  const j=S.jing, t=S.t;
+  const run=j.run, cyc=j.cycle;
+  let aN0,aN1,aF0,aF1,lean=0,pose='stand';
+
+  if(t < T.REVEAL){                        // 奉图
+    aN0=1.5; aN1=1.7; aF0=1.3; aF1=1.5;
+  }else if(t < T.GRAB){                    // 展图，握匕
+    const u=ease(seg(t,T.REVEAL+1.0,T.REVEAL+1.8));
+    aN0=lerp(1.5,1.15,u); aN1=lerp(1.7,0.6,u); aF0=1.3; aF1=1.6;
+  }else if(t < T.TEAR){                    // 左手把袖，右手揕之
+    const u=ease(S.grabU);
+    aN0=lerp(1.15,1.75,u); aN1=lerp(0.6,1.85,u);
+    aF0=lerp(1.3,2.0,u);   aF1=lerp(1.6,2.25,u);
+    lean=lerp(0,0.28,u);
+  }else if(t < T.BAG){                     // 逐王
+    aN0=1.45+0.25*Math.sin(cyc*0.5); aN1=1.75;
+    aF0=-0.8*Math.sin(cyc)*run;      aF1=aF0-0.6;
+    lean=0.22*Math.max(run,0.35);
+  }else if(t < T.SLASH){                   // 中药囊，踉跄
+    const u=ease(seg(t,T.BAG,T.BAG+0.5));
+    aN0=lerp(1.45,1.05,u); aN1=lerp(1.75,1.35,u);
+    aF0=lerp(-0.3,-1.7,u); aF1=lerp(-0.9,-2.2,u);
+    lean=lerp(0.22,-0.16,u)+Math.sin(t*13)*0.06*(1-u);
+  }else if(!S.seated){                     // 中剑
+    const u=ease(seg(t,T.SLASH,T.SLASH+0.9));
+    aN0=lerp(1.05,0.55,u); aN1=lerp(1.35,1.9,u);
+    aF0=lerp(-1.7,0.9,u);  aF1=lerp(-2.2,1.7,u);
+    lean=lerp(-0.16,0.62,u);
+  }else{                                   // 箕踞倚柱
+    pose='seated';
+    if(t < T.THROW){
+      const u=ease(seg(t,T.SIT-0.6,T.THROW));
+      aN0=lerp(1.3,-1.5,u); aN1=lerp(1.9,-2.1,u);
+      aF0=-2.3; aF1=-2.7; lean=-0.20;
+    }else if(t < T.HIT){
+      const u=ease(S.throwU);
+      aN0=lerp(-1.5,1.5,u); aN1=lerp(-2.1,1.7,u);
+      aF0=-2.3; aF1=-2.7; lean=lerp(-0.20,0.16,u);
+    }else{                                 // 倚柱而笑，箕踞以骂
+      const u=ease(seg(t,T.HIT,T.HIT+0.8));
+      aN0=lerp(1.5,-0.9,u); aN1=lerp(1.7,-1.9,u);
+      aF0=lerp(-2.3,-2.5,u); aF1=lerp(-2.7,-2.9,u);
+      lean=lerp(0.16,-0.26,u)+Math.sin(t*5)*0.03;
+    }
+  }
+  const bob = run>0 ? Math.abs(Math.sin(cyc))*3.0*run : 0;
+
+  if(pose!=='seated') drawShadow(j.x,j.y,j.s,1);
+  else drawShadow(j.x+16,j.y,j.s*1.3,1);
+
+  drawPerson({
+    x:j.x, y:j.y, s:j.s, face:j.face, pal:PAL_JING, kind:'jing', pose,
+    run, cycle:cyc, bob, lean, aN0,aN1,aF0,aF1,
+    woundLeg: S.wounded,
+    onHands:(hn,hf)=>{
+      if(S.blade && t < T.THROW+0.06){
+        drawDagger(hn, hn.a-1.5, t<T.REVEAL+2.2);
+      }
+      if(S.grabU>0 && S.grabU<1){          // 左手所把之袖
+        ctx.save(); ctx.strokeStyle=PAL_KING.robe2; ctx.globalAlpha=.9;
+        ctx.lineWidth=6; ctx.lineCap='round';
+        ctx.beginPath(); ctx.moveTo(hf.x,hf.y); ctx.lineTo(hf.x+13,hf.y-4); ctx.stroke(); ctx.restore();
+      }
+    }
+  });
+}
+
+/* ---------- 侍医夏无且 ---------- */
+function drawDoctor(t,S){
+  const x=232,y=498,s=0.68;
+  let aN0=0.5,aN1=0.9,lean=0;
+  if(t>=T.BAG-0.7 && t<T.BAG){ const u=ease(seg(t,T.BAG-0.7,T.BAG)); aN0=lerp(0.5,-2.4,u); aN1=lerp(0.9,-2.9,u); lean=-0.2*u; }
+  else if(t>=T.BAG){ const u=ease(seg(t,T.BAG,T.BAG+0.3)); aN0=lerp(-2.4,1.6,u); aN1=lerp(-2.9,1.9,u); lean=lerp(-0.2,0.3,u); }
+  drawShadow(x,y,s,1);
+  drawPerson({x,y,s,face:1,pal:PAL_DOC,kind:'min',run:0,cycle:t*4,
+    aN0,aN1,aF0:0.4,aF1:0.7,lean,
+    onHands:(hn)=>{
+      if(t<T.BAG){ ctx.fillStyle='#8a6a3a';
+        ctx.beginPath(); ctx.ellipse(hn.x,hn.y+5,7,8.5,0,0,TAU); ctx.fill();
+        ctx.strokeStyle='#5a4426'; ctx.lineWidth=1.5; ctx.stroke(); }
+    }});
+}
+
+/* ---------- 案 · 督亢地图 ---------- */
+function drawTable(t,S){
+  const x=CX, y=502;
+  ctx.save();
+  ctx.fillStyle='#3a2a1e'; ctx.fillRect(x-62,y-16,124,9);
+  ctx.fillStyle='#c9a227'; ctx.globalAlpha=.4; ctx.fillRect(x-62,y-16,124,2); ctx.globalAlpha=1;
+  ctx.fillStyle='#241a12'; ctx.fillRect(x-56,y-7,7,16); ctx.fillRect(x+49,y-7,7,16);
+  // 地图
+  const u=S.mapU, wdt=lerp(14,104,ease(u));
+  const fade = t>T.GRAB ? 1-ease(seg(t,T.GRAB,T.GRAB+0.5)) : 1;
+  ctx.globalAlpha=fade;
+  ctx.fillStyle='#d8c9a4';
+  ctx.fillRect(x-wdt/2, y-26, wdt, 12);
+  ctx.strokeStyle='#8a6a3a'; ctx.lineWidth=1; ctx.globalAlpha=fade*.7;
+  for(let i=0;i<5;i++){ const lx=x-wdt/2+6+i*(wdt-12)/4;
+    if(lx<x+wdt/2-3){ ctx.beginPath(); ctx.moveTo(lx,y-24); ctx.lineTo(lx+3,y-16); ctx.stroke(); } }
+  ctx.globalAlpha=fade;
+  ctx.fillStyle='#5c4426';
+  ctx.fillRect(x-wdt/2-4,y-28,5,16); ctx.fillRect(x+wdt/2-1,y-28,5,16);
+  ctx.restore();
+}
+function drawFallenMap(t){
+  const a=ease(seg(t,T.GRAB,T.GRAB+0.6));
+  ctx.save(); ctx.globalAlpha=.85*a;
+  ctx.translate(CX-40,516); ctx.rotate(0.14);
+  ctx.fillStyle='#c6b795'; ctx.fillRect(-52,0,104,10);
+  ctx.fillStyle='#5c4426'; ctx.fillRect(-56,-2,5,14); ctx.fillRect(51,-2,5,14);
+  ctx.restore();
+}
+
+/* ---------- 飞行物：药囊 / 匕首 ---------- */
+function drawFlyers(t,S){
+  // 药囊
+  if(S.bagU>0 && S.bagU<1){
+    const u=S.bagU, p=orbit(S.jing.th);
+    const x=lerp(252,p.x,u), y=lerp(470,p.y-72,u)-Math.sin(u*Math.PI)*95;
+    ctx.save(); ctx.translate(x,y); ctx.rotate(t*9);
+    ctx.fillStyle='#8a6a3a'; ctx.beginPath(); ctx.ellipse(0,0,8,10,0,0,TAU); ctx.fill();
+    ctx.strokeStyle='#c9b98a'; ctx.lineWidth=1.6; ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(-6,-8); ctx.lineTo(6,-8); ctx.stroke();
+    ctx.restore();
+  }
+  // 掷出的匕首
+  if(S.throwU>0 && S.throwU<1){
+    const u=S.throwU;
+    const x=lerp(S.jing.x+22, 846, u), y=lerp(S.jing.y-34, 382, u)-Math.sin(u*Math.PI)*26;
+    ctx.save(); ctx.globalAlpha=.35; ctx.strokeStyle='#cfe6ff'; ctx.lineWidth=2;
+    ctx.beginPath(); ctx.moveTo(x-46,y+10); ctx.lineTo(x,y); ctx.stroke(); ctx.restore();
+    drawDagger({x,y}, Math.atan2(382-(S.jing.y-34), 846-(S.jing.x+22))+Math.sin(u*30)*0.06, true);
+  }
+  // 中柱：钉在殿柱上
+  if(S.stuck){
+    ctx.save(); ctx.globalAlpha=.95;
+    drawDagger({x:838,y:382}, -0.18, false);
+    ctx.globalAlpha=(1-ease(seg(t,T.HIT,T.HIT+0.5)))*0.9;
+    ctx.strokeStyle='#ffe6a0'; ctx.lineWidth=2;
+    for(let i=0;i<7;i++){ const a=i/7*TAU;
+      ctx.beginPath(); ctx.moveTo(850,382); ctx.lineTo(850+Math.cos(a)*26,382+Math.sin(a)*26); ctx.stroke(); }
+    ctx.restore();
+  }
+}
+
+/* ---------- 粒子与氛围 ---------- */
+function updateSparks(){
+  ctx.save();
+  for(let i=sparks.length-1;i>=0;i--){
+    const s=sparks[i];
+    s.x+=s.vx; s.y+=s.vy; s.vy+=0.14; s.l-=0.016;
+    if(s.l<=0){ sparks.splice(i,1); continue; }
+    ctx.globalAlpha=clamp(s.l,0,1);
+    ctx.fillStyle=s.col;
+    ctx.beginPath(); ctx.arc(s.x,s.y,1.9,0,TAU); ctx.fill();
+  }
+  ctx.restore();
+}
+function drawDust(t){
+  ctx.save();
+  for(let i=0;i<70;i++){
+    const x=(rnd(i)*W + t*(6+rnd(i+9)*10))%W;
+    const y=(rnd(i+300)*H + Math.sin(t*0.5+i)*14 + t*4)%H;
+    ctx.globalAlpha=0.05+rnd(i+700)*0.13;
+    ctx.fillStyle='#e6d9b0';
+    ctx.beginPath(); ctx.arc(x,y,0.6+rnd(i+500)*1.3,0,TAU); ctx.fill();
+  }
+  ctx.restore();
+}
+function vignette(){
+  const g=ctx.createRadialGradient(W/2,H*0.42,140,W/2,H*0.42,H*0.95);
+  g.addColorStop(0,'rgba(0,0,0,0)'); g.addColorStop(1,'rgba(0,0,0,.82)');
+  ctx.fillStyle=g; ctx.fillRect(0,0,W,H);
+}
+
+/* ---------- 字幕 ---------- */
+function drawCaption(t){
+  let cur=SCRIPT[0], idx=0;
+  for(let i=0;i<SCRIPT.length;i++) if(t>=SCRIPT[i].t){ cur=SCRIPT[i]; idx=i; }
+  const nextT = idx+1<SCRIPT.length ? SCRIPT[idx+1].t : TOTAL;
+  const a = ease(seg(t,cur.t,cur.t+0.45)) * (1-ease(seg(t,nextT-0.28,nextT)));
+
+  const g=ctx.createLinearGradient(0,520,0,H);
+  g.addColorStop(0,'rgba(6,5,7,0)'); g.addColorStop(.35,'rgba(6,5,7,.86)'); g.addColorStop(1,'rgba(6,5,7,.96)');
+  ctx.fillStyle=g; ctx.fillRect(0,520,W,H-520);
+  ctx.save(); ctx.globalAlpha=.35; ctx.strokeStyle='#c9a227'; ctx.lineWidth=1;
+  ctx.beginPath(); ctx.moveTo(40,556); ctx.lineTo(W-40,556); ctx.stroke(); ctx.restore();
+
+  ctx.save(); ctx.globalAlpha=a; ctx.textBaseline='middle';
+  ctx.font='22px "STKaiti","KaiTi","Songti SC",serif';
+  ctx.fillStyle='#d8b64a'; ctx.textAlign='left';
+  ctx.shadowColor='rgba(201,162,39,.5)'; ctx.shadowBlur=12;
+  ctx.fillText(cur.h, 44, 584);
+  ctx.shadowBlur=0;
+  ctx.font='19px "STKaiti","KaiTi","Songti SC",serif';
+  ctx.fillStyle='#ded5c2'; ctx.textAlign='right';
+  ctx.fillText(cur.s, W-44, 585);
+  ctx.restore();
+}
+
+/* ---------- 终幕 ---------- */
+function drawEndCard(S){
+  if(S.cardU<=0) return;
+  const a=ease(S.cardU);
+  ctx.save();
+  ctx.fillStyle=`rgba(6,5,7,${a*0.88})`; ctx.fillRect(0,0,W,H);
+  ctx.globalAlpha=a; ctx.textAlign='center'; ctx.textBaseline='middle';
+  ctx.font='40px "STKaiti","KaiTi","Songti SC",serif';
+  ctx.fillStyle='#d8b64a'; ctx.shadowColor='rgba(201,162,39,.55)'; ctx.shadowBlur=26;
+  ctx.fillText('其 人 虽 已 没', W/2, H/2-46);
+  ctx.fillText('千 载 有 余 情', W/2, H/2+16);
+  ctx.shadowBlur=0;
+  ctx.font='17px "STKaiti","KaiTi",serif'; ctx.fillStyle='#8d8272';
+  ctx.fillText('—— 陶渊明《咏荆轲》', W/2, H/2+76);
+  ctx.font='14px "STKaiti","KaiTi",serif'; ctx.fillStyle='#6a5b47';
+  ctx.fillText('《史记·刺客列传》', W/2, H/2+112);
+  ctx.restore();
+}
+
+function drawFrame(){
+  ctx.save();
+  ctx.strokeStyle='rgba(201,162,39,.22)'; ctx.lineWidth=2;
+  ctx.strokeRect(8,8,W-16,H-16);
+  ctx.fillStyle='rgba(201,162,39,.45)';
+  ctx.font='13px "STKaiti","KaiTi",serif'; ctx.textAlign='right'; ctx.textBaseline='top';
+  ctx.fillText('秦 · 咸阳宫', W-24, 22);
+  ctx.restore();
+}
+
+/* ============================================================
+   驱动
+   ============================================================ */
+let t=0, playing=true, speed=1, last=performance.now();
+const seekEl=document.getElementById('seek');
+
+function loop(now){
+  const dt=Math.min(0.05,(now-last)/1000); last=now;
+  if(playing){
+    t += dt*speed;
+    if(t>=TOTAL){ t=TOTAL; }
+    seekEl.value = String(Math.round(t/TOTAL*1000));
+  }
+  render(t);
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+
+const btnPlay=document.getElementById('btnPlay');
+btnPlay.onclick=()=>{ playing=!playing; btnPlay.textContent = playing?'暂 停':'播 放'; };
+document.getElementById('btnReplay').onclick=()=>{
+  t=0; sparks=[]; fired={}; playing=true; btnPlay.textContent='暂 停';
+};
+document.querySelectorAll('.spd').forEach(b=>{
+  b.onclick=()=>{ speed=parseFloat(b.dataset.s);
+    document.querySelectorAll('.spd').forEach(x=>x.classList.remove('on')); b.classList.add('on'); };
+});
+/* 拖动进度条后重建事件标记：已过去的事件视为已发生，避免回看时补放全部特效 */
+const EVENTS = {reveal:T.REVEAL+1.35, tear:T.TEAR, bag:T.BAG+0.5, slash:T.SLASH+0.2, hit:T.HIT};
+function syncFired(nt){
+  sparks = []; fired = {};
+  for(const k in EVENTS) if(nt >= EVENTS[k]) fired[k] = true;
+}
+seekEl.oninput=()=>{
+  t = parseInt(seekEl.value,10)/1000*TOTAL;
+  syncFired(t);
+};
+</script>
+</body>
+</html>
